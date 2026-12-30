@@ -302,6 +302,26 @@ window.juiceRoot = "${escapeAttr(root)}";
 <body>
 <script>
 (function () {
+    window.addEventListener("error", function (event) {
+        var message = event && event.message ? event.message : "";
+        if (!message && event && event.target) {
+            var target = event.target;
+            message = "Failed to load " + (target.src || target.href || target.tagName || "resource");
+        }
+        if (!message) return;
+        parent.postMessage({
+            type: "playground:error",
+            error: message,
+            source: event.filename || "",
+            line: event.lineno || 0,
+            column: event.colno || 0
+        }, "*");
+    }, true);
+    window.addEventListener("unhandledrejection", function (event) {
+        var reason = event && event.reason;
+        var message = reason && reason.message ? reason.message : String(reason || "Unhandled promise rejection");
+        parent.postMessage({ type: "playground:error", error: message, source: "", line: 0, column: 0 }, "*");
+    });
     var readout = document.createElement("pre");
     readout.className = "playground-controls-readout";
     readout.hidden = true;
@@ -443,6 +463,11 @@ export default class JuicePlayground extends Component.HTMLElement {
     juice-playground .jp-preview-frame { display: block; width: 100%; height: ${escapeAttr(
         String(this._previewHeight).match(/^\d+$/) ? this._previewHeight + "px" : this._previewHeight
     )}; min-height: 360px; border: 0; background: #fff; }
+    juice-playground .jp-preview-errors { border-top: 1px solid #f5c2be; background: #fdecea; color: #7f1d1d; }
+    juice-playground .jp-preview-errors[hidden] { display: none; }
+    juice-playground .jp-preview-errors-head { padding: 8px 12px 4px; font-size: 0.82rem; font-weight: 700; }
+    juice-playground .jp-preview-errors-list { margin: 0; padding: 0 12px 10px 28px; max-height: 180px; overflow: auto; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    juice-playground .jp-preview-errors-list li { margin: 0 0 4px; word-break: break-word; }
     @media (max-width: 980px) { juice-playground .jp-body { grid-template-columns: 1fr; } }
 </style>
 <div class="jp-shell">
@@ -478,12 +503,25 @@ export default class JuicePlayground extends Component.HTMLElement {
         <section class="jp-panel">
             <div class="jp-panel-head"><h3>Preview</h3><span>Updates when the editors change</span></div>
             <iframe class="jp-preview-frame" title="Playground preview"></iframe>
+            <div class="jp-preview-errors" hidden>
+                <div class="jp-preview-errors-head">Preview errors</div>
+                <ul class="jp-preview-errors-list"></ul>
+            </div>
         </section>
     </div>
 </div>`;
         this._select = this.querySelector(".jp-select");
         this._status = this.querySelector(".jp-status");
         this._frame = this.querySelector(".jp-preview-frame");
+        this._errorsEl = this.querySelector(".jp-preview-errors");
+        this._errorsList = this.querySelector(".jp-preview-errors-list");
+        this._previewErrorKeys = new Set();
+        this._onPreviewMessage = (event) => {
+            if (!this._frame || event.source !== this._frame.contentWindow) return;
+            const data = event.data;
+            if (data && data.type === "playground:error") this._addPreviewError(data);
+        };
+        window.addEventListener("message", this._onPreviewMessage);
         this._controlsHost = this.querySelector(".jp-controls-host");
         this._editors = {
             html: this.querySelector('juice-editor[data-editor="html"]'),
@@ -714,7 +752,36 @@ export default class JuicePlayground extends Component.HTMLElement {
             scripts: this._original.scripts || "",
             viewport: !!this._original.viewport
         };
+        this._clearPreviewErrors();
         this._frame.srcdoc = buildPlaygroundDocument(this._source, this._baseHref, this._juiceRoot);
+    }
+
+    _clearPreviewErrors() {
+        this._previewErrorKeys = new Set();
+        if (this._errorsList) this._errorsList.innerHTML = "";
+        if (this._errorsEl) this._errorsEl.hidden = true;
+    }
+
+    _addPreviewError(data) {
+        if (!this._errorsEl || !this._errorsList) return;
+        const message = String(data.error || "Preview error");
+        const source = String(data.source || "");
+        const line = Number(data.line) || 0;
+        const column = Number(data.column) || 0;
+        const location = source ? `${source.replace(/^.*\//, "")}${line ? `:${line}${column ? `:${column}` : ""}` : ""}` : "";
+        const text = location ? `${message} (${location})` : message;
+        if (this._previewErrorKeys.has(text)) return;
+        this._previewErrorKeys.add(text);
+        const item = document.createElement("li");
+        item.textContent = text;
+        this._errorsList.appendChild(item);
+        while (this._errorsList.children.length > 20) this._errorsList.removeChild(this._errorsList.firstElementChild);
+        this._errorsEl.hidden = false;
+    }
+
+    disconnectedCallback() {
+        if (this._onPreviewMessage) window.removeEventListener("message", this._onPreviewMessage);
+        super.disconnectedCallback?.();
     }
 
     _setStatus(message, error = false) {
