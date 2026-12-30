@@ -1,9 +1,32 @@
 # Playground
 
-Browser components for editing example code and previewing it.
+`juice-playground` combines HTML, styles, a Juice form for controls, and a live preview.
 
-- `../editor/editor.mjs`: `juice-editor`, a separate editor component. It loads format files from `../editor/formats/`.
-- `playground.mjs`: `juice-playground`, an HTML, styles, and controls editor with a live preview. It uses `juice-editor` for each code area.
+- `../editor/editor.mjs`: `juice-editor`, the code editor component.
+- `playground.mjs`: `juice-playground`. It uses `juice-editor` for HTML and styles.
+
+## Controls form
+
+The controls area is a basic `juice-form`. It emits `controls-update` events on the playground when a control changes. The values are also posted to the preview iframe. The preview shows them in a small readout and fires a `playground:controls` event with `{ values }`.
+
+Set controls with HTML or with a JavaScript builder:
+
+```js
+playground.setControls(`
+    <input-number name="speed" label="Speed" value="1" min="0" max="5" step="0.1"></input-number>
+`);
+
+playground.setControls((form, playground) => {
+    const speed = document.createElement("input-range");
+    speed.setAttribute("name", "speed");
+    speed.setAttribute("min", "0");
+    speed.setAttribute("max", "5");
+    speed.setAttribute("value", "1");
+    form.appendChild(speed);
+});
+```
+
+Load controls from a file with the **Load controls** button.
 
 ## Example
 

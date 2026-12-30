@@ -1,5 +1,15 @@
 import Component from "../component.mjs";
 import JuiceEditor from "../editor/editor.mjs";
+import "../../forms/components/juice-form.mjs";
+import "../../forms/components/input-text.mjs";
+import "../../forms/components/input-number.mjs";
+import "../../forms/components/input-select.mjs";
+import "../../forms/components/input-checkbox.mjs";
+import "../../forms/components/input-radio.mjs";
+import "../../forms/components/input-textarea.mjs";
+import "../../forms/components/input-range.mjs";
+import "../../forms/components/input-fieldset.mjs";
+import "../../forms/components/input-button.mjs";
 
 const DEFAULT_PREVIEW_HEIGHT = 560;
 
@@ -41,7 +51,7 @@ export function splitPlaygroundSource(source) {
         ".example-controls, .controls, [data-playground-controls], timeline-controls, particle-controls"
     );
     if (controlsEl) {
-        controls = controlsEl.outerHTML.trim();
+        controls = controlsEl.matches(".example-controls") ? controlsEl.innerHTML.trim() : controlsEl.outerHTML.trim();
         controlsEl.remove();
     }
     return {
@@ -54,7 +64,8 @@ export function splitPlaygroundSource(source) {
 
 /**
  * Builds the preview document that combines the playground parts.
- * @param {{html:string, css:string, controls:string, scripts:string}} state Playground source parts.
+ * The preview listens for control updates from the playground.
+ * @param {{html:string, css:string, controls?:string, scripts:string}} state Playground source parts.
  * @param {string} baseHref Base URL for relative assets and imports.
  * @param {string} juiceRoot Juice root URL.
  * @returns {string}
@@ -72,6 +83,8 @@ export function buildPlaygroundDocument(state, baseHref, juiceRoot) {
 <style>
 html, body { margin: 0; padding: 0; box-sizing: border-box; }
 ${state.css || ""}
+.playground-controls-readout { position: fixed; right: 10px; bottom: 10px; z-index: 2147483647; max-width: 260px; margin: 0; padding: 6px 8px; border-radius: 6px; background: rgba(15, 23, 42, 0.84); color: #f8fafc; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; pointer-events: none; }
+.playground-controls-readout[hidden] { display: none; }
 </style>
 <script type="module">
 import juice from "${escapeAttr(juiceHref)}";
@@ -80,11 +93,79 @@ window.juiceRoot = "${escapeAttr(root)}";
 </script>
 </head>
 <body>
+<script>
+(function () {
+    var readout = document.createElement("pre");
+    readout.className = "playground-controls-readout";
+    readout.hidden = true;
+    document.body.appendChild(readout);
+    window.addEventListener("message", function (event) {
+        var data = event.data;
+        if (!data || data.type !== "playground:controls") return;
+        var values = data.values || {};
+        var entries = Object.keys(values).map(function (key) {
+            var value = values[key];
+            if (value && typeof value === "object") {
+                try { value = JSON.stringify(value); } catch (error) { value = String(value); }
+            }
+            return key + ": " + value;
+        });
+        readout.hidden = entries.length === 0;
+        readout.textContent = entries.join("\\n");
+        window.dispatchEvent(new CustomEvent("playground:controls", { detail: { values: values } }));
+    });
+})();
+</script>
 ${state.html || ""}
-${state.controls || ""}
 ${state.scripts || ""}
 </body>
 </html>`;
+}
+
+function controlKey(element) {
+    return element.getAttribute("name") || element.id || "";
+}
+
+function isButtonLike(element) {
+    const tag = element.tagName.toLowerCase();
+    if (tag === "button" || tag.endsWith("-button")) return true;
+    return tag === "input" && /^(button|submit|reset)$/i.test(element.type || "");
+}
+
+function readControlValue(element) {
+    const tag = element.tagName.toLowerCase();
+    if (tag === "input" && /^(checkbox|radio)$/i.test(element.type || "")) return element.checked;
+    if (typeof element.value !== "undefined") {
+        const value = element.value;
+        if (value && typeof value === "object" && "value" in value) return value.value;
+        return value;
+    }
+    return element.getAttribute("value") ?? "";
+}
+
+/**
+ * Reads the current values from a controls form.
+ * @param {HTMLElement} form Controls form element.
+ * @returns {Object}
+ */
+export function readFormValues(form) {
+    const values = {};
+    if (!form) return values;
+    for (const element of form.querySelectorAll("input, select, textarea, [id], [name]")) {
+        if (element.closest("juice-editor")) continue;
+        const tag = element.tagName.toLowerCase();
+        const isField =
+            tag === "input" ||
+            tag === "select" ||
+            tag === "textarea" ||
+            tag.startsWith("input-") ||
+            tag.startsWith("juice-");
+        if (!isField || tag === "juice-form" || isButtonLike(element)) continue;
+        const key = controlKey(element);
+        if (!key) continue;
+        values[key] = readControlValue(element);
+    }
+    return values;
 }
 
 export default class JuicePlayground extends Component.HTMLElement {
@@ -94,6 +175,7 @@ export default class JuicePlayground extends Component.HTMLElement {
     _examples = [];
     _source = { html: "", css: "", controls: "", scripts: "" };
     _original = { html: "", css: "", controls: "", scripts: "" };
+    _controlValues = {};
     _baseHref = "";
     _previewTimer = 0;
     _currentUrl = "";
@@ -125,8 +207,12 @@ export default class JuicePlayground extends Component.HTMLElement {
     juice-playground .jp-panel-body { padding: 10px; min-width: 0; }
     juice-playground juice-editor { height: 220px; }
     juice-playground juice-editor[data-editor="css"] { height: 200px; }
-    juice-playground juice-editor[data-editor="controls"] { height: 150px; }
-    juice-playground .jp-preview-frame { display: block; width: 100%; height: ${escapeAttr(String(this._previewHeight).match(/^\d+$/) ? this._previewHeight + "px" : this._previewHeight)}; min-height: 360px; border: 0; background: #fff; }
+    juice-playground .jp-controls-host { min-height: 70px; }
+    juice-playground .jp-controls-form { display: block; }
+    juice-playground .jp-controls-empty { margin: 0; font-size: 0.82rem; color: #6b6b73; }
+    juice-playground .jp-preview-frame { display: block; width: 100%; height: ${escapeAttr(
+        String(this._previewHeight).match(/^\d+$/) ? this._previewHeight + "px" : this._previewHeight
+    )}; min-height: 360px; border: 0; background: #fff; }
     @media (max-width: 980px) { juice-playground .jp-body { grid-template-columns: 1fr; } }
 </style>
 <div class="jp-shell">
@@ -153,8 +239,10 @@ export default class JuicePlayground extends Component.HTMLElement {
                 <div class="jp-panel-body"><juice-editor data-editor="css" language="css"></juice-editor></div>
             </section>
             <section class="jp-panel">
-                <div class="jp-panel-head"><h3>Controls</h3><span>Load a controls HTML file or edit controls markup</span></div>
-                <div class="jp-panel-body"><juice-editor data-editor="controls" language="html"></juice-editor></div>
+                <div class="jp-panel-head"><h3>Controls</h3><span>Juice form controls. Changes are sent to the preview.</span></div>
+                <div class="jp-panel-body">
+                    <div class="jp-controls-host"></div>
+                </div>
             </section>
         </div>
         <section class="jp-panel">
@@ -166,20 +254,33 @@ export default class JuicePlayground extends Component.HTMLElement {
         this._select = this.querySelector(".jp-select");
         this._status = this.querySelector(".jp-status");
         this._frame = this.querySelector(".jp-preview-frame");
+        this._controlsHost = this.querySelector(".jp-controls-host");
         this._editors = {
             html: this.querySelector('juice-editor[data-editor="html"]'),
-            css: this.querySelector('juice-editor[data-editor="css"]'),
-            controls: this.querySelector('juice-editor[data-editor="controls"]')
+            css: this.querySelector('juice-editor[data-editor="css"]')
         };
         this._editors.html.value = this._source.html;
         this._editors.css.value = this._source.css;
-        this._editors.controls.value = this._source.controls;
+        this.setControls(this._source.controls);
 
         this.addEventListener("editor-change", () => this._schedulePreview());
         this.querySelector(".jp-run").addEventListener("click", () => this.updatePreview());
         this.querySelector(".jp-reset").addEventListener("click", () => this.reset());
         const fileInput = this.querySelector(".jp-controls-file");
         this.querySelector(".jp-load-controls").addEventListener("click", () => fileInput.click());
+        fileInput.addEventListener("change", async () => {
+            const file = fileInput.files && fileInput.files[0];
+            fileInput.value = "";
+            if (!file) return;
+            try {
+                const text = await file.text();
+                this.setControls(text);
+                this._setStatus(`Loaded controls from ${file.name}.`);
+                this._emitControls();
+            } catch (error) {
+                this._setStatus("Could not load the controls file.", true);
+            }
+        });
         for (const button of this.querySelectorAll(".jp-format")) {
             button.addEventListener("click", async () => {
                 const editor = this._editors[button.dataset.formatEditor];
@@ -188,20 +289,6 @@ export default class JuicePlayground extends Component.HTMLElement {
                 this._schedulePreview();
             });
         }
-        fileInput.addEventListener("change", async () => {
-            const file = fileInput.files && fileInput.files[0];
-            fileInput.value = "";
-            if (!file) return;
-            try {
-                const text = await file.text();
-                this._editors.controls.value = text;
-                this._source.controls = text;
-                this._setStatus(`Loaded controls from ${file.name}.`);
-                this.updatePreview();
-            } catch (error) {
-                this._setStatus("Could not load the controls file.", true);
-            }
-        });
         this._select.addEventListener("change", () => {
             const example = this._examples.find((item) => item.url === this._select.value || item.id === this._select.value);
             if (example) this.loadExample(example);
@@ -209,7 +296,67 @@ export default class JuicePlayground extends Component.HTMLElement {
         this.setExamples(this._examples);
         const src = this.getAttribute("src");
         if (src) this.loadExampleUrl(src);
-        this._frame.addEventListener("load", () => this._setStatus("Preview updated."));
+        this._frame.addEventListener("load", () => {
+            this._postControls();
+            this._setStatus("Preview updated.");
+        });
+    }
+
+    /**
+     * Sets the controls form. Accepts HTML markup, a builder function, or an
+     * object with `html` and/or `setup` fields. A builder receives (form, playground).
+     * @param {string|Function|{html?:string, setup?:Function}} source Controls source.
+     */
+    setControls(source) {
+        if (!this._controlsHost) return;
+        this._source.controls = source ?? "";
+        this._controlsHost.innerHTML = "";
+        const form = document.createElement("juice-form");
+        form.className = "jp-controls-form";
+        this._controlsHost.appendChild(form);
+        this._controlsForm = form;
+        const html = typeof source === "string" ? source : source?.html || "";
+        const setup = typeof source === "function" ? source : source?.setup;
+        if (html) form.innerHTML = html;
+        if (typeof setup === "function") setup(form, this);
+        if (!html && typeof setup !== "function") {
+            const empty = document.createElement("p");
+            empty.className = "jp-controls-empty";
+            empty.textContent = "This example has no controls.";
+            this._controlsHost.appendChild(empty);
+        }
+        if (!this._controlsBound) {
+            this._controlsBound = true;
+            const handler = (event) => {
+                const target = event.target instanceof Element ? event.target : null;
+                if (target && target.closest("juice-editor")) return;
+                this._emitControls(event, target);
+            };
+            this._controlsHost.addEventListener("input", handler, true);
+            this._controlsHost.addEventListener("change", handler, true);
+            this._controlsHost.addEventListener("click", handler, true);
+            this._controlsHost.addEventListener("input-button-click", handler, true);
+        }
+        this._controlValues = readFormValues(form);
+    }
+
+    _emitControls(event = null, target = null) {
+        const form = this._controlsForm;
+        if (!form) return;
+        this._controlValues = readFormValues(form);
+        const detail = {
+            values: { ...this._controlValues },
+            name: target ? controlKey(target) : "",
+            value: target && !isButtonLike(target) ? readControlValue(target) : undefined,
+            eventType: event ? event.type : "sync"
+        };
+        this.dispatchEvent(new CustomEvent("controls-update", { bubbles: true, composed: true, detail }));
+        this._postControls();
+    }
+
+    _postControls() {
+        if (!this._frame || !this._frame.contentWindow) return;
+        this._frame.contentWindow.postMessage({ type: "playground:controls", values: { ...this._controlValues } }, "*");
     }
 
     setExamples(examples = []) {
@@ -247,8 +394,9 @@ export default class JuicePlayground extends Component.HTMLElement {
             if (this._editors) {
                 this._editors.html.value = parts.html;
                 this._editors.css.value = parts.css;
-                this._editors.controls.value = parts.controls;
             }
+            this.setControls(parts.controls);
+            this._controlValues = readFormValues(this._controlsForm);
             this.updatePreview();
         } catch (error) {
             this._setStatus("Could not load example: " + (error && error.message ? error.message : String(error)), true);
@@ -260,7 +408,8 @@ export default class JuicePlayground extends Component.HTMLElement {
         this._source = { ...this._original };
         this._editors.html.value = this._source.html;
         this._editors.css.value = this._source.css;
-        this._editors.controls.value = this._source.controls;
+        this.setControls(this._source.controls);
+        this._controlValues = readFormValues(this._controlsForm);
         this._setStatus("Reset to the example source.");
         this.updatePreview();
     }
@@ -277,7 +426,7 @@ export default class JuicePlayground extends Component.HTMLElement {
         this._source = {
             html: this._editors.html.value,
             css: this._editors.css.value,
-            controls: this._editors.controls.value,
+            controls: "",
             scripts: this._original.scripts || ""
         };
         this._frame.srcdoc = buildPlaygroundDocument(this._source, this._baseHref, this._juiceRoot);
