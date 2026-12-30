@@ -22,3 +22,6 @@ export { Notifier } from "./components/notifications/notifier.mjs";
 
 export { ProgressRing } from "./components/graphics/ring.mjs";
 export { default as Notifications } from "./components/notifications/notifications.mjs";
+export { default as JuiceEditor, loadMonaco } from "./editor/editor.mjs";
+export { loadFormat, registerFormat, listFormats } from "./editor/formats/index.mjs";
+export { default as JuicePlayground, splitPlaygroundSource, buildPlaygroundDocument } from "./playground/playground.mjs";
