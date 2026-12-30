@@ -10,6 +10,7 @@ import "../../forms/components/input-textarea.mjs";
 import "../../forms/components/input-range.mjs";
 import "../../forms/components/input-fieldset.mjs";
 import "../../forms/components/input-button.mjs";
+import "../../forms/components/input-color.mjs";
 
 const DEFAULT_PREVIEW_HEIGHT = 560;
 
@@ -138,6 +139,92 @@ function normalizeBase(url) {
     return value.endsWith("/") ? value : value + "/";
 }
 
+function escapeHtml(value) {
+    return escapeAttr(value);
+}
+
+function hasExplicitControls(source) {
+    if (typeof source === "function") return true;
+    if (source && typeof source === "object") return Boolean(source.setup || source.html);
+    const html = String(source || "").trim();
+    if (!html) return false;
+    return /<(juice-form|form|input-[a-z0-9-]+)\b/i.test(html);
+}
+
+function inferAttributeType(name, value) {
+    const text = String(value ?? "");
+    if (text === "" || /^(true|false)$/i.test(text)) return "boolean";
+    if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(text)) return "number";
+    if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(text)) return "color";
+    return "text";
+}
+
+function componentKeyFor(tag, element, index) {
+    const id = element.getAttribute("id");
+    return id ? `${tag}#${id}` : `${tag}[${index}]`;
+}
+
+/**
+ * Reads custom component attributes from example HTML.
+ * @param {string} html Example markup.
+ * @returns {Array<Object>}
+ */
+export function collectComponentAttributes(html) {
+    const template = document.createElement("template");
+    template.innerHTML = String(html ?? "");
+    const definitions = [];
+    const totals = {};
+    for (const element of Array.from(template.content.querySelectorAll("*"))) {
+        const tag = element.tagName.toLowerCase();
+        if (!tag.includes("-")) continue;
+        if (/^(input-|juice-|timeline-|particle-controls)/.test(tag)) continue;
+        totals[tag] = (totals[tag] || 0) + 1;
+        const index = totals[tag] - 1;
+        const component = componentKeyFor(tag, element, index);
+        const target = { id: element.getAttribute("id") || "", tag, index };
+        for (const attribute of Array.from(element.attributes)) {
+            const attr = attribute.name;
+            if (["id", "class", "style", "slot", "part"].includes(attr) || attr.startsWith("data-") || attr.startsWith("on")) continue;
+            const value = attribute.value;
+            const type = inferAttributeType(attr, value);
+            const key = `${component}.${attr}`;
+            definitions.push({
+                key,
+                label: attr,
+                componentLabel: component,
+                attr,
+                type,
+                value: type === "boolean" ? value.toLowerCase() !== "false" : value,
+                empty: value === "",
+                target
+            });
+        }
+    }
+    return definitions;
+}
+
+function buildDefaultControlsHtml(definitions) {
+    if (!definitions.length) return "";
+    const multiple = new Set(definitions.map((item) => item.target.id || item.target.tag)).size > 1;
+    return definitions
+        .map((def) => {
+            const label = multiple ? `${def.componentLabel}: ${def.label}` : def.label;
+            const common = `name="${escapeHtml(def.key)}" label="${escapeHtml(label)}"`;
+            if (def.type === "boolean") {
+                return `<input-checkbox ${common}${def.value ? " checked" : ""}></input-checkbox>`;
+            }
+            if (def.type === "number") {
+                const step = String(def.value).includes(".") ? "any" : "1";
+                return `<input-number ${common} value="${escapeHtml(def.value)}" step="${step}"></input-number>`;
+            }
+            if (def.type === "color") {
+                return `<input-color ${common} value="${escapeHtml(def.value)}"></input-color>`;
+            }
+            return `<input-text ${common} value="${escapeHtml(def.value)}"></input-text>`;
+        })
+        .join("\n");
+}
+
 /**
  * Splits a combined example file into markup, styles, controls, and scripts.
  * @param {string} source Example HTML source.
@@ -223,6 +310,24 @@ window.juiceRoot = "${escapeAttr(root)}";
         var data = event.data;
         if (!data || data.type !== "playground:controls") return;
         var values = data.values || {};
+        var updates = Array.isArray(data.updates) ? data.updates : [];
+        for (var i = 0; i < updates.length; i++) {
+            var update = updates[i] || {};
+            var target = update.target || {};
+            var element = null;
+            if (target.id) element = document.getElementById(target.id);
+            if (!element && target.tag) {
+                element = document.querySelectorAll(target.tag)[Number(target.index) || 0] || null;
+            }
+            if (!element || !update.attribute) continue;
+            if (update.type === "boolean") {
+                var enabled = update.value === true || update.value === "true";
+                if (enabled) element.setAttribute(update.attribute, update.empty ? "" : "true");
+                else element.removeAttribute(update.attribute);
+            } else {
+                element.setAttribute(update.attribute, update.value == null ? "" : String(update.value));
+            }
+        }
         var entries = Object.keys(values).map(function (key) {
             var value = values[key];
             if (value && typeof value === "object") {
@@ -232,7 +337,7 @@ window.juiceRoot = "${escapeAttr(root)}";
         });
         readout.hidden = entries.length === 0;
         readout.textContent = entries.join("\\n");
-        window.dispatchEvent(new CustomEvent("playground:controls", { detail: { values: values } }));
+        window.dispatchEvent(new CustomEvent("playground:controls", { detail: { values: values, updates: updates } }));
     });
 })();
 </script>
@@ -254,6 +359,7 @@ function isButtonLike(element) {
 
 function readControlValue(element) {
     const tag = element.tagName.toLowerCase();
+    if (tag === "input-checkbox") return Boolean(element.checked);
     if (tag === "input" && /^(checkbox|radio)$/i.test(element.type || "")) return element.checked;
     if (typeof element.value !== "undefined") {
         const value = element.value;
@@ -296,6 +402,10 @@ export default class JuicePlayground extends Component.HTMLElement {
     _source = { html: "", css: "", controls: "", scripts: "", viewport: false };
     _original = { html: "", css: "", controls: "", scripts: "", viewport: false };
     _controlValues = {};
+    _controlDefs = [];
+    _controlUpdates = [];
+    _usingDefaultControls = false;
+    _defaultControlsHtml = "";
     _baseHref = "";
     _previewTimer = 0;
     _currentUrl = "";
@@ -394,7 +504,7 @@ export default class JuicePlayground extends Component.HTMLElement {
             if (!file) return;
             try {
                 const text = await file.text();
-                this.setControls(text);
+                this.setControls(text, { explicit: true });
                 this._setStatus(`Loaded controls from ${file.name}.`);
                 this._emitControls();
             } catch (error) {
@@ -427,7 +537,7 @@ export default class JuicePlayground extends Component.HTMLElement {
      * object with `html` and/or `setup` fields. A builder receives (form, playground).
      * @param {string|Function|{html?:string, setup?:Function}} source Controls source.
      */
-    setControls(source) {
+    setControls(source, options = {}) {
         if (!this._controlsHost) return;
         this._source.controls = source ?? "";
         this._controlsHost.innerHTML = "";
@@ -435,15 +545,18 @@ export default class JuicePlayground extends Component.HTMLElement {
         form.className = "jp-controls-form";
         this._controlsHost.appendChild(form);
         this._controlsForm = form;
-        const html = typeof source === "string" ? source : source?.html || "";
-        const setup = typeof source === "function" ? source : source?.setup;
-        if (html) form.innerHTML = html;
-        if (typeof setup === "function") setup(form, this);
-        if (!html && typeof setup !== "function") {
-            const empty = document.createElement("p");
-            empty.className = "jp-controls-empty";
-            empty.textContent = "This example has no controls.";
-            this._controlsHost.appendChild(empty);
+        this._emptyNote = null;
+        const explicit = options.explicit === true || hasExplicitControls(source);
+        this._usingDefaultControls = !explicit;
+        if (explicit) {
+            const html = typeof source === "string" ? source : source?.html || "";
+            const setup = typeof source === "function" ? source : source?.setup;
+            if (html) form.innerHTML = html;
+            if (typeof setup === "function") setup(form, this);
+            this._controlDefs = [];
+            if (!html && typeof setup !== "function") this._showEmptyControls("This example has no controls.");
+        } else {
+            this._renderDefaultControls();
         }
         if (!this._controlsBound) {
             this._controlsBound = true;
@@ -458,14 +571,50 @@ export default class JuicePlayground extends Component.HTMLElement {
             this._controlsHost.addEventListener("input-button-click", handler, true);
         }
         this._controlValues = readFormValues(form);
+        this._controlUpdates = this._buildControlUpdates();
+    }
+
+    _showEmptyControls(message) {
+        if (!this._controlsHost) return;
+        this._emptyNote?.remove();
+        const empty = document.createElement("p");
+        empty.className = "jp-controls-empty";
+        empty.textContent = message;
+        this._controlsHost.appendChild(empty);
+        this._emptyNote = empty;
+    }
+
+    _renderDefaultControls() {
+        const form = this._controlsForm;
+        if (!form) return;
+        const html = this._editors?.html ? this._editors.html.value : this._source.html || "";
+        this._defaultControlsHtml = html;
+        this._controlDefs = collectComponentAttributes(html);
+        form.innerHTML = buildDefaultControlsHtml(this._controlDefs);
+        if (!this._controlDefs.length) this._showEmptyControls("This example has no component attributes for controls.");
+        else this._emptyNote?.remove();
+    }
+
+    _buildControlUpdates() {
+        if (!this._controlDefs.length) return [];
+        return this._controlDefs.map((def) => ({
+            key: def.key,
+            target: def.target,
+            attribute: def.attr,
+            type: def.type,
+            empty: def.empty,
+            value: this._controlValues[def.key]
+        }));
     }
 
     _emitControls(event = null, target = null) {
         const form = this._controlsForm;
         if (!form) return;
         this._controlValues = readFormValues(form);
+        this._controlUpdates = this._buildControlUpdates();
         const detail = {
             values: { ...this._controlValues },
+            updates: this._controlUpdates.map((item) => ({ ...item })),
             name: target ? controlKey(target) : "",
             value: target && !isButtonLike(target) ? readControlValue(target) : undefined,
             eventType: event ? event.type : "sync"
@@ -476,7 +625,14 @@ export default class JuicePlayground extends Component.HTMLElement {
 
     _postControls() {
         if (!this._frame || !this._frame.contentWindow) return;
-        this._frame.contentWindow.postMessage({ type: "playground:controls", values: { ...this._controlValues } }, "*");
+        this._frame.contentWindow.postMessage(
+            {
+                type: "playground:controls",
+                values: { ...this._controlValues },
+                updates: this._controlUpdates.map((item) => ({ ...item }))
+            },
+            "*"
+        );
     }
 
     setExamples(examples = []) {
@@ -517,6 +673,7 @@ export default class JuicePlayground extends Component.HTMLElement {
             }
             this.setControls(parts.controls);
             this._controlValues = readFormValues(this._controlsForm);
+            this._controlUpdates = this._buildControlUpdates();
             this.updatePreview();
         } catch (error) {
             this._setStatus("Could not load example: " + (error && error.message ? error.message : String(error)), true);
@@ -530,6 +687,7 @@ export default class JuicePlayground extends Component.HTMLElement {
         this._editors.css.value = this._source.css;
         this.setControls(this._source.controls);
         this._controlValues = readFormValues(this._controlsForm);
+        this._controlUpdates = this._buildControlUpdates();
         this._setStatus("Reset to the example source.");
         this.updatePreview();
     }
@@ -543,8 +701,14 @@ export default class JuicePlayground extends Component.HTMLElement {
     updatePreview() {
         if (!this._frame) return;
         clearTimeout(this._previewTimer);
+        const html = this._editors.html.value;
+        if (this._usingDefaultControls && this._defaultControlsHtml !== html) {
+            this._renderDefaultControls();
+            this._controlValues = readFormValues(this._controlsForm);
+            this._controlUpdates = this._buildControlUpdates();
+        }
         this._source = {
-            html: this._editors.html.value,
+            html,
             css: this._editors.css.value,
             controls: "",
             scripts: this._original.scripts || "",
