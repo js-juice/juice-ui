@@ -13,6 +13,118 @@ import "../../forms/components/input-button.mjs";
 
 const DEFAULT_PREVIEW_HEIGHT = 560;
 
+const BASE_PAGE_CSS = `html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+    display: flex;
+    flex-direction: column;
+}
+body > animation-stage,
+body > .viewport,
+body > .example-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto !important;
+}
+body > animation-stage {
+    height: auto !important;
+}`;
+
+const GENERIC_SELECTOR_PATTERNS = [
+    /^(html|body)$/i,
+    /^\*\s*,\s*\*::before\s*,\s*\*::after$/i,
+    /^body\s*>/i,
+    /\.example-controls\b/i,
+    /^\.example-stage$/i
+];
+
+function isGenericSelector(selector) {
+    const cleaned = String(selector || "")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean);
+    if (!cleaned.length) return false;
+    return cleaned.every((part) => GENERIC_SELECTOR_PATTERNS.some((pattern) => pattern.test(part)));
+}
+
+/**
+ * Removes page-level styles that the playground adds itself.
+ * @param {string} css CSS source.
+ * @returns {string}
+ */
+export function stripGenericCss(css) {
+    const source = String(css || "");
+    let output = "";
+    let index = 0;
+    let boundary = 0;
+    while (index < source.length) {
+        const ch = source[index];
+        if (ch === "/" && source[index + 1] === "*") {
+            const end = source.indexOf("*/", index + 2);
+            index = end === -1 ? source.length : end + 2;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            const quote = ch;
+            index++;
+            while (index < source.length) {
+                if (source[index] === "\\") index += 2;
+                else if (source[index] === quote) {
+                    index++;
+                    break;
+                } else index++;
+            }
+            continue;
+        }
+        if (ch === "{") {
+            const selector = source.slice(boundary, index).trim();
+            let depth = 1;
+            let cursor = index + 1;
+            while (cursor < source.length && depth > 0) {
+                const current = source[cursor];
+                if (current === "/" && source[cursor + 1] === "*") {
+                    const end = source.indexOf("*/", cursor + 2);
+                    cursor = end === -1 ? source.length : end + 2;
+                    continue;
+                }
+                if (current === '"' || current === "'") {
+                    const quote = current;
+                    cursor++;
+                    while (cursor < source.length) {
+                        if (source[cursor] === "\\") cursor += 2;
+                        else if (source[cursor] === quote) {
+                            cursor++;
+                            break;
+                        } else cursor++;
+                    }
+                    continue;
+                }
+                if (current === "{") depth++;
+                else if (current === "}") depth--;
+                cursor++;
+            }
+            const block = source.slice(boundary, cursor);
+            const isAtRule = selector.startsWith("@");
+            if (isAtRule || !isGenericSelector(selector)) output += block;
+            index = cursor;
+            boundary = cursor;
+            continue;
+        }
+        index++;
+    }
+    if (boundary < source.length) output += source.slice(boundary);
+    return output.trim();
+}
+
 function escapeAttr(value) {
     return String(value ?? "")
         .replace(/&/g, "&amp;")
@@ -46,6 +158,12 @@ export function splitPlaygroundSource(source) {
     });
     const template = document.createElement("template");
     template.innerHTML = rest;
+    let viewport = false;
+    const viewportEl = Array.from(template.content.children).find((child) => child.classList.contains("viewport"));
+    if (viewportEl) {
+        viewport = true;
+        viewportEl.replaceWith(...Array.from(viewportEl.childNodes));
+    }
     let controls = "";
     const controlsEl = template.content.querySelector(
         ".example-controls, .controls, [data-playground-controls], timeline-controls, particle-controls"
@@ -56,9 +174,10 @@ export function splitPlaygroundSource(source) {
     }
     return {
         html: template.innerHTML.trim(),
-        css: styles.join("\n\n").trim(),
+        css: stripGenericCss(styles.join("\n\n")).trim(),
         controls,
-        scripts: scripts.join("\n").trim()
+        scripts: scripts.join("\n").trim(),
+        viewport
     };
 }
 
@@ -74,6 +193,7 @@ export function buildPlaygroundDocument(state, baseHref, juiceRoot) {
     const root = normalizeBase(juiceRoot);
     const base = baseHref || new URL(".", location.href).href;
     const juiceHref = new URL("juice.js", root).href;
+    const html = state.viewport ? `<div class="viewport">\n${state.html || ""}\n</div>` : state.html || "";
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -81,7 +201,7 @@ export function buildPlaygroundDocument(state, baseHref, juiceRoot) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <base href="${escapeAttr(base)}">
 <style>
-html, body { margin: 0; padding: 0; box-sizing: border-box; }
+${BASE_PAGE_CSS}
 ${state.css || ""}
 .playground-controls-readout { position: fixed; right: 10px; bottom: 10px; z-index: 2147483647; max-width: 260px; margin: 0; padding: 6px 8px; border-radius: 6px; background: rgba(15, 23, 42, 0.84); color: #f8fafc; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; pointer-events: none; }
 .playground-controls-readout[hidden] { display: none; }
@@ -116,7 +236,7 @@ window.juiceRoot = "${escapeAttr(root)}";
     });
 })();
 </script>
-${state.html || ""}
+${html}
 ${state.scripts || ""}
 </body>
 </html>`;
@@ -173,8 +293,8 @@ export default class JuicePlayground extends Component.HTMLElement {
     static config = { shadow: false, renderable: false };
 
     _examples = [];
-    _source = { html: "", css: "", controls: "", scripts: "" };
-    _original = { html: "", css: "", controls: "", scripts: "" };
+    _source = { html: "", css: "", controls: "", scripts: "", viewport: false };
+    _original = { html: "", css: "", controls: "", scripts: "", viewport: false };
     _controlValues = {};
     _baseHref = "";
     _previewTimer = 0;
@@ -427,7 +547,8 @@ export default class JuicePlayground extends Component.HTMLElement {
             html: this._editors.html.value,
             css: this._editors.css.value,
             controls: "",
-            scripts: this._original.scripts || ""
+            scripts: this._original.scripts || "",
+            viewport: !!this._original.viewport
         };
         this._frame.srcdoc = buildPlaygroundDocument(this._source, this._baseHref, this._juiceRoot);
     }
