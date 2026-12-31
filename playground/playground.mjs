@@ -14,6 +14,12 @@ import "../../forms/components/input-color.mjs";
 
 const DEFAULT_PREVIEW_HEIGHT = 560;
 
+const EDITOR_TABS = {
+    html: { format: "html", language: "html" },
+    css: { format: "css", language: "css" },
+    js: { format: "javascript", language: "javascript" }
+};
+
 const BASE_PAGE_CSS = `html, body {
     margin: 0;
     padding: 0;
@@ -228,19 +234,22 @@ function buildDefaultControlsHtml(definitions) {
 /**
  * Splits a combined example file into markup, styles, controls, and scripts.
  * @param {string} source Example HTML source.
- * @returns {{html:string, css:string, controls:string, scripts:string}}
+ * @returns {{html:string, css:string, controls:string, js:string, scripts:string, viewport:boolean}}
  */
 export function splitPlaygroundSource(source) {
     const styles = [];
     const scripts = [];
+    const jsBlocks = [];
     let rest = String(source ?? "");
     rest = rest.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_match, css) => {
         const value = String(css || "").trim();
         if (value) styles.push(value);
         return "";
     });
-    rest = rest.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match) => {
-        scripts.push(match);
+    rest = rest.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs, code) => {
+        const value = String(code || "").trim();
+        if (/\bsrc\s*=/i.test(attrs || "")) scripts.push(match);
+        else if (value) jsBlocks.push(value);
         return "";
     });
     const template = document.createElement("template");
@@ -263,6 +272,7 @@ export function splitPlaygroundSource(source) {
         html: template.innerHTML.trim(),
         css: stripGenericCss(styles.join("\n\n")).trim(),
         controls,
+        js: jsBlocks.join("\n\n").trim(),
         scripts: scripts.join("\n").trim(),
         viewport
     };
@@ -271,7 +281,7 @@ export function splitPlaygroundSource(source) {
 /**
  * Builds the preview document that combines the playground parts.
  * The preview listens for control updates from the playground.
- * @param {{html:string, css:string, controls?:string, scripts:string}} state Playground source parts.
+ * @param {{html:string, css:string, controls?:string, js?:string, scripts?:string}} state Playground source parts.
  * @param {string} baseHref Base URL for relative assets and imports.
  * @param {string} juiceRoot Juice root URL.
  * @returns {string}
@@ -363,6 +373,7 @@ window.juiceRoot = "${escapeAttr(root)}";
 </script>
 ${html}
 ${state.scripts || ""}
+${state.js ? `<script type="module">\n${state.js}\n</script>` : ""}
 </body>
 </html>`;
 }
@@ -419,8 +430,10 @@ export default class JuicePlayground extends Component.HTMLElement {
     static config = { shadow: false, renderable: false };
 
     _examples = [];
-    _source = { html: "", css: "", controls: "", scripts: "", viewport: false };
-    _original = { html: "", css: "", controls: "", scripts: "", viewport: false };
+    _source = { html: "", css: "", controls: "", js: "", scripts: "", viewport: false };
+    _original = { html: "", css: "", controls: "", js: "", scripts: "", viewport: false };
+    _code = { html: "", css: "", js: "" };
+    _activeTab = "html";
     _controlValues = {};
     _controlDefs = [];
     _controlUpdates = [];
@@ -452,11 +465,15 @@ export default class JuicePlayground extends Component.HTMLElement {
     juice-playground .jp-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #fff4ee; border-bottom: 1px solid #ecd9cf; }
     juice-playground .jp-panel-head h3 { margin: 0; font-size: 0.9rem; color: #1f1f22; }
     juice-playground .jp-panel-head span { font-size: 0.78rem; color: #6b6b73; }
+    juice-playground .jp-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+    juice-playground .jp-tab { padding: 5px 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #6b4a3c; font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+    juice-playground .jp-tab:hover { background: #ffe9dd; }
+    juice-playground .jp-tab.is-active { background: #fff; border-color: #d7b8a8; color: #1f1f22; }
+    juice-playground .jp-panel-head .jp-tab-hint { font-size: 0.78rem; color: #6b6b73; }
     juice-playground .jp-format { margin-left: auto; padding: 4px 10px; border: 1px solid #d7b8a8; border-radius: 6px; background: #fff; color: #1f1f22; font: inherit; font-size: 0.78rem; cursor: pointer; }
     juice-playground .jp-format:hover { background: #ffe9dd; }
     juice-playground .jp-panel-body { padding: 10px; min-width: 0; }
-    juice-playground juice-editor { height: 220px; }
-    juice-playground juice-editor[data-editor="css"] { height: 200px; }
+    juice-playground juice-editor { height: 320px; }
     juice-playground .jp-controls-host { min-height: 70px; }
     juice-playground .jp-controls-form { display: block; }
     juice-playground .jp-controls-empty { margin: 0; font-size: 0.82rem; color: #6b6b73; }
@@ -486,12 +503,16 @@ export default class JuicePlayground extends Component.HTMLElement {
     <div class="jp-body">
         <div class="jp-editors">
             <section class="jp-panel">
-                <div class="jp-panel-head"><h3>HTML</h3><span>Markup for the preview</span><button type="button" class="jp-format" data-format-editor="html">Format</button></div>
+                <div class="jp-panel-head">
+                    <div class="jp-tabs" role="tablist" aria-label="Editor code">
+                        <button type="button" class="jp-tab is-active" role="tab" aria-selected="true" data-tab="html">HTML</button>
+                        <button type="button" class="jp-tab" role="tab" aria-selected="false" data-tab="css">Styles</button>
+                        <button type="button" class="jp-tab" role="tab" aria-selected="false" data-tab="js">JavaScript</button>
+                    </div>
+                    <span class="jp-tab-hint">Edit the code for the preview</span>
+                    <button type="button" class="jp-format">Format</button>
+                </div>
                 <div class="jp-panel-body"><juice-editor data-editor="html" language="html"></juice-editor></div>
-            </section>
-            <section class="jp-panel">
-                <div class="jp-panel-head"><h3>Styles</h3><span>CSS for the preview</span><button type="button" class="jp-format" data-format-editor="css">Format</button></div>
-                <div class="jp-panel-body"><juice-editor data-editor="css" language="css"></juice-editor></div>
             </section>
             <section class="jp-panel">
                 <div class="jp-panel-head"><h3>Controls</h3><span>Juice form controls. Changes are sent to the preview.</span></div>
@@ -523,15 +544,19 @@ export default class JuicePlayground extends Component.HTMLElement {
         };
         window.addEventListener("message", this._onPreviewMessage);
         this._controlsHost = this.querySelector(".jp-controls-host");
-        this._editors = {
-            html: this.querySelector('juice-editor[data-editor="html"]'),
-            css: this.querySelector('juice-editor[data-editor="css"]')
-        };
-        this._editors.html.value = this._source.html;
-        this._editors.css.value = this._source.css;
+        this._editor = this.querySelector("juice-editor");
+        this._code = { html: this._source.html || "", css: this._source.css || "", js: this._source.js || "" };
+        this._editor.value = this._code[this._activeTab];
+        for (const tab of this.querySelectorAll(".jp-tab")) {
+            tab.addEventListener("click", () => this._selectTab(tab.dataset.tab));
+        }
         this.setControls(this._source.controls);
 
-        this.addEventListener("editor-change", () => this._schedulePreview());
+        this.addEventListener("editor-change", (event) => {
+            if (event.target !== this._editor) return;
+            this._code[this._activeTab] = this._editor.value;
+            this._schedulePreview();
+        });
         this.querySelector(".jp-run").addEventListener("click", () => this.updatePreview());
         this.querySelector(".jp-reset").addEventListener("click", () => this.reset());
         const fileInput = this.querySelector(".jp-controls-file");
@@ -551,9 +576,9 @@ export default class JuicePlayground extends Component.HTMLElement {
         });
         for (const button of this.querySelectorAll(".jp-format")) {
             button.addEventListener("click", async () => {
-                const editor = this._editors[button.dataset.formatEditor];
-                if (!editor) return;
-                await editor.formatCode();
+                if (!this._editor) return;
+                await this._editor.formatCode();
+                this._code[this._activeTab] = this._editor.value;
                 this._schedulePreview();
             });
         }
@@ -612,6 +637,27 @@ export default class JuicePlayground extends Component.HTMLElement {
         this._controlUpdates = this._buildControlUpdates();
     }
 
+    _selectTab(name) {
+        if (!EDITOR_TABS[name] || !this._editor) return;
+        this._code[this._activeTab] = this._editor.value;
+        this._activeTab = name;
+        const tab = EDITOR_TABS[name];
+        for (const button of this.querySelectorAll(".jp-tab")) {
+            const active = button.dataset.tab === name;
+            button.classList.toggle("is-active", active);
+            button.setAttribute("aria-selected", active ? "true" : "false");
+        }
+        this._editor.setFormat(tab.format);
+        this._editor.language = tab.language;
+        this._editor.setAttribute("language", tab.language);
+        this._editor.value = this._code[name] || "";
+    }
+
+    _loadCode(code) {
+        this._code = { html: code.html || "", css: code.css || "", js: code.js || "" };
+        if (this._editor) this._editor.value = this._code[this._activeTab] || "";
+    }
+
     _showEmptyControls(message) {
         if (!this._controlsHost) return;
         this._emptyNote?.remove();
@@ -625,7 +671,7 @@ export default class JuicePlayground extends Component.HTMLElement {
     _renderDefaultControls() {
         const form = this._controlsForm;
         if (!form) return;
-        const html = this._editors?.html ? this._editors.html.value : this._source.html || "";
+        const html = this._code ? this._code.html || "" : this._source.html || "";
         this._defaultControlsHtml = html;
         this._controlDefs = collectComponentAttributes(html);
         form.innerHTML = buildDefaultControlsHtml(this._controlDefs);
@@ -705,10 +751,7 @@ export default class JuicePlayground extends Component.HTMLElement {
             this._original = { ...parts };
             this._baseHref = this.getAttribute("base") || new URL(".", new URL(url, document.baseURI)).href;
             this._currentUrl = url;
-            if (this._editors) {
-                this._editors.html.value = parts.html;
-                this._editors.css.value = parts.css;
-            }
+            this._loadCode(parts);
             this.setControls(parts.controls);
             this._controlValues = readFormValues(this._controlsForm);
             this._controlUpdates = this._buildControlUpdates();
@@ -721,8 +764,7 @@ export default class JuicePlayground extends Component.HTMLElement {
     reset() {
         if (!this._original) return;
         this._source = { ...this._original };
-        this._editors.html.value = this._source.html;
-        this._editors.css.value = this._source.css;
+        this._loadCode(this._source);
         this.setControls(this._source.controls);
         this._controlValues = readFormValues(this._controlsForm);
         this._controlUpdates = this._buildControlUpdates();
@@ -739,7 +781,8 @@ export default class JuicePlayground extends Component.HTMLElement {
     updatePreview() {
         if (!this._frame) return;
         clearTimeout(this._previewTimer);
-        const html = this._editors.html.value;
+        if (this._editor) this._code[this._activeTab] = this._editor.value;
+        const html = this._code.html || "";
         if (this._usingDefaultControls && this._defaultControlsHtml !== html) {
             this._renderDefaultControls();
             this._controlValues = readFormValues(this._controlsForm);
@@ -747,8 +790,9 @@ export default class JuicePlayground extends Component.HTMLElement {
         }
         this._source = {
             html,
-            css: this._editors.css.value,
+            css: this._code.css || "",
             controls: "",
+            js: this._code.js || "",
             scripts: this._original.scripts || "",
             viewport: !!this._original.viewport
         };

@@ -1,9 +1,9 @@
 # Playground
 
-`juice-playground` combines HTML, styles, a Juice form for controls, and a live preview.
+`juice-playground` combines HTML, styles, JavaScript, a Juice form for controls, and a live preview.
 
 - `../editor/editor.mjs`: `juice-editor`, the code editor component.
-- `playground.mjs`: `juice-playground`. It uses `juice-editor` for HTML and styles.
+- `playground.mjs`: `juice-playground`. It uses one `juice-editor` with tabs for HTML, Styles, and JavaScript. Click a tab to load that code. Edits update the preview.
 
 ## Controls form
 
